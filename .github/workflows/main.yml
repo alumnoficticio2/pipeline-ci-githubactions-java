@@ -47,7 +47,7 @@ jobs:
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v4
@@ -110,7 +110,9 @@ jobs:
         run: |
           APP_URL=$(terraform output -raw app_url)
           echo "Testing $APP_URL"
-          curl -fsS "$APP_URL" | head -n 20
+          # Reintenta mientras arranca el contenedor; falla si la app no responde
+          curl -fsS --retry 10 --retry-delay 10 --retry-all-errors --max-time 60 -o respuesta.html "$APP_URL"
+          head -n 20 respuesta.html
 
   deploy_production:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -193,4 +195,6 @@ jobs:
         run: |
           APP_URL=$(terraform output -raw app_url)
           echo "Testing $APP_URL"
-          curl -fsS "$APP_URL" | head -n 20
+          # Reintenta mientras arranca el contenedor; falla si la app no responde
+          curl -fsS --retry 10 --retry-delay 10 --retry-all-errors --max-time 60 -o respuesta.html "$APP_URL"
+          head -n 20 respuesta.html
