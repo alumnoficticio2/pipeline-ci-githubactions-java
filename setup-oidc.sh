@@ -25,6 +25,9 @@ APP_ID=""
 APP_OBJECT_ID=""
 SP_OBJECT_ID=""
 
+# Prefijo del claim "sub" de GitHub (se calcula en create; se puede forzar por env)
+SUBJECT_PREFIX="${SUBJECT_PREFIX:-}"
+
 #############################################
 # Utilidades
 #############################################
@@ -51,6 +54,9 @@ Variables opcionales (env):
   OWNER, REPO           GitHub owner/repo
   APP_NAME              Nombre (display-name) de la App Registration
   ROLE                  Rol de trabajo (default: Contributor)
+  SUBJECT_PREFIX        Prefijo del subject OIDC (default: se obtiene de la API de GitHub).
+                        Necesario si el repo es privado. Formato con IDs:
+                        repo:OWNER@OWNER_ID/REPO@REPO_ID
 
 Ejemplos:
   ./setup-oidc.sh --create
@@ -180,7 +186,7 @@ list_plan_reset_destroy() {
   echo ""
   log "Federated credentials actuales (filtradas por repo si existen):"
   az ad app federated-credential list --id "$APP_ID" \
-    --query "[?starts_with(subject, 'repo:${OWNER}/${REPO}:')].[name,subject]" -o table 2>/dev/null || true
+    --query "[?starts_with(name, 'github-${OWNER}-${REPO}-')].[name,subject]" -o table 2>/dev/null || true
 
   echo ""
   if [[ -n "${SP_OBJECT_ID:-}" ]]; then
@@ -351,18 +357,50 @@ ensure_sp() {
   log "SP_OBJECT_ID: $SP_OBJECT_ID"
 }
 
+# Los repos creados a partir del 15-07-2026 usan un subject con IDs inmutables:
+#   repo:OWNER@OWNER_ID/REPO@REPO_ID:...
+# Los anteriores mantienen repo:OWNER/REPO:... salvo renombrado, transferencia u
+# opt-in; en esos casos hay que indicar SUBJECT_PREFIX.
+resolve_subject_prefix() {
+  if [[ -n "$SUBJECT_PREFIX" ]]; then
+    log "Subject OIDC (indicado por env): ${SUBJECT_PREFIX}"
+    return 0
+  fi
+
+  command -v jq >/dev/null 2>&1 || err "jq no encontrado (o indica SUBJECT_PREFIX)."
+
+  local json
+  json="$(curl -fsS --max-time 20 "https://api.github.com/repos/${OWNER}/${REPO}" || true)"
+  [[ -n "$json" ]] || err "No se pudo consultar ${OWNER}/${REPO} en GitHub. Revisa OWNER/REPO; si el repo es privado, indica SUBJECT_PREFIX (ver --help)."
+
+  SUBJECT_PREFIX="$(jq -r '
+    if .created_at >= "2026-07-15"
+    then "repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id)"
+    else "repo:\(.owner.login)/\(.name)"
+    end' <<< "$json")"
+  log "Subject OIDC: ${SUBJECT_PREFIX}"
+}
+
 ensure_fc() {
   local name="$1" subject="$2" description="$3"
 
-  local exists
-  exists="$(az ad app federated-credential list --id "$APP_ID" \
-            --query "[?name=='${name}'] | length(@)" -o tsv)"
-  if [[ "${exists:-0}" -gt 0 ]]; then
+  local current action="create"
+  local -a id_args=()
+  current="$(az ad app federated-credential list --id "$APP_ID" \
+             --query "[?name=='${name}'].subject | [0]" -o tsv)"
+  if [[ "$current" == "$subject" ]]; then
     log "Federated Credential ya existe: $name (omitido)"
     return 0
   fi
 
-  log "Creando Federated Credential: $name"
+  if [[ -n "$current" ]]; then
+    log "Actualizando subject de Federated Credential: $name"
+    action="update"
+    id_args=(--federated-credential-id "$name")
+  else
+    log "Creando Federated Credential: $name"
+  fi
+
   local tmp
   tmp="$(mktemp)"
   cat > "$tmp" <<EOF
@@ -374,7 +412,7 @@ ensure_fc() {
   "audiences": ["api://AzureADTokenExchange"]
 }
 EOF
-  az ad app federated-credential create --id "$APP_ID" --parameters "$tmp" >/dev/null
+  az ad app federated-credential "$action" --id "$APP_ID" "${id_args[@]}" --parameters "$tmp" >/dev/null
   rm -f "$tmp"
 }
 
@@ -424,21 +462,23 @@ do_create() {
   log "Repo GitHub: ${OWNER}/${REPO}"
   log "App Registration: $APP_NAME"
 
+  resolve_subject_prefix
+
   ensure_app
   ensure_sp
 
   ensure_role_assignment "User Access Administrator" "$SCOPE"
 
   ensure_fc "github-${OWNER}-${REPO}-staging" \
-    "repo:${OWNER}/${REPO}:environment:staging" \
+    "${SUBJECT_PREFIX}:environment:staging" \
     "OIDC GitHub Actions -> Azure para el environment staging"
 
   ensure_fc "github-${OWNER}-${REPO}-production" \
-    "repo:${OWNER}/${REPO}:environment:production" \
+    "${SUBJECT_PREFIX}:environment:production" \
     "OIDC GitHub Actions -> Azure para el environment production"
 
   ensure_fc "github-${OWNER}-${REPO}-main" \
-    "repo:${OWNER}/${REPO}:ref:refs/heads/main" \
+    "${SUBJECT_PREFIX}:ref:refs/heads/main" \
     "OIDC GitHub Actions -> Azure para pushes a main (sin environment)"
 
   ensure_role_assignment "$ROLE" "$SCOPE"
