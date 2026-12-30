@@ -16,13 +16,16 @@ jobs:
  build:
    runs-on: ubuntu-latest  
    steps:
-     - uses: actions/checkout@v2
-     - name: Set up JDK 1.8
-       uses: actions/setup-java@v1
-       with:
-         java-version: 1.8
-     - name: Build with Maven
-       run: mvn -B package --file pom.xml
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "8"
+
+      - name: Build & test with Maven
+        run: mvn -B test
 ```
 
 ## Parte 2 - CD 
